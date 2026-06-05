@@ -51,6 +51,11 @@ except ImportError:
     sys.exit("pip install pdfplumber")
 
 try:
+    from docx import Document
+except ImportError:
+    sys.exit("pip install python-docx")
+
+try:
     from google import genai
 except ImportError:
     sys.exit("pip install google-genai")
@@ -59,6 +64,9 @@ except ImportError:
 # Set your Gemini API key in your environment before running this script.
 # Windows: set GEMINI_API_KEY=your_key_here
 # Linux/macOS: export GEMINI_API_KEY=your_key_here
+from dotenv import load_dotenv
+load_dotenv()
+
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
 if not GEMINI_API_KEY:
@@ -70,7 +78,7 @@ if not GEMINI_API_KEY:
 GEMINI_MODEL     = "gemini-2.5-flash-lite"
 RATE_LIMIT_DELAY = 4   # seconds between API calls
 
-BASE_DIR = Path(r"c:\Users\nani1\Ekam Project 1")
+BASE_DIR = Path(".")
 
 # Example:
 #
@@ -86,6 +94,26 @@ BASE_DIR = Path(r"c:\Users\nani1\Ekam Project 1")
 #     ]
 # },
 SUBJECTS = {
+    "biology": {
+        "folder": Path("."),
+        "chapters": [
+            "Resources 12th chapter 1 bio.docx",
+            "Resources 12th chapter 2 bio.docx"
+        ],
+        "chapter_names": [
+            "Biology Chapter 1",
+            "Biology Chapter 2"
+        ]
+    },
+    "chemistry": {
+        "folder": Path("."),
+        "chapters": [
+            "12th_chem_2.docx"
+        ],
+        "chapter_names": [
+            "Chemistry Chapter 2"
+        ]
+    },
     "science": {
         "folder":    BASE_DIR / "ncert class x science",
         "chapters":  [f"jesc1{n:02d}.pdf" for n in range(1, 14)],
@@ -141,6 +169,23 @@ def extract_pdf_text(pdf_path: Path, max_chars: int = 12000) -> str:
                     break
     except Exception as e:
         print(f"  [WARN] PDF read error {pdf_path.name}: {e}")
+    return text[:max_chars].strip()
+
+
+def extract_docx_text(docx_path: Path, max_chars: int = 12000) -> str:
+    """
+    Extract text from DOCX file.
+    Return plain text similar to extract_pdf_text().
+    """
+    text = ""
+    try:
+        doc = Document(docx_path)
+        for para in doc.paragraphs:
+            text += (para.text or "") + "\n"
+            if len(text) > max_chars:
+                break
+    except Exception as e:
+        print(f"  [WARN] DOCX read error {docx_path.name}: {e}")
     return text[:max_chars].strip()
 
 
@@ -578,6 +623,36 @@ Chapter content:
 {txt[:10000]}"""
 
 
+# ---- MINDMAP ----
+
+def p_mindmap(subject, chapter, text):
+    return f"""Create a hierarchical mindmap for NCERT Class 10 {subject} – "{chapter}".
+Extract the core topics, subtopics, and key points to form a logical tree structure.
+Return ONLY a valid JSON object. No markdown formatting, no code blocks, no explanations.
+The expected JSON structure must match this EXACT format:
+{{
+  "name": "{chapter}",
+  "children": [
+    {{
+      "name": "Main Topic",
+      "children": [
+        {{
+          "name": "Sub Topic",
+          "children": [
+            {{
+              "name": "Key Point"
+            }}
+          ]
+        }}
+      ]
+    }}
+  ]
+}}
+
+Chapter content:
+{text[:10000]}"""
+
+
 # ---- VIDEO SCRIPT ----
 
 def p_vs_easy(subj, ch, txt):
@@ -804,10 +879,39 @@ def process_chapter(
     if dry_run:
         text = ""
     else:
-        text = extract_pdf_text(pdf_path)
-        if not text:
-            print("     [SKIP] No text extracted from PDF.")
+        suffix = pdf_path.suffix.lower()
+        if suffix == ".pdf":
+            text = extract_pdf_text(pdf_path)
+        elif suffix == ".docx":
+            text = extract_docx_text(pdf_path)
+        else:
+            print(f"  [WARN] Unsupported file type: {suffix}")
             return
+
+        if not text:
+            print("     [SKIP] No text extracted from file.")
+            return
+
+    # Generate Shared Mindmap
+    mindmap_path = ch_dir / "mindmap.json"
+    mindmap_md_path = ch_dir / "mindmap.md"
+    if mindmap_path.exists() or mindmap_md_path.exists():
+        print(f"    [SHARED] mindmap (cached)")
+    elif dry_run:
+        print(f"    [SHARED] Would generate: mindmap")
+    else:
+        print(f"    [SHARED] Generating mindmap ...", end=" ", flush=True)
+        mm_result = call_gemini(p_mindmap(subj, ch_name, text))
+        time.sleep(RATE_LIMIT_DELAY)
+        
+        raw_mm = re.sub(r"```(?:json)?|```", "", mm_result).strip()
+        try:
+            mm_data = json.loads(raw_mm)
+            save_json(mm_data, mindmap_path)
+            print("[OK]")
+        except json.JSONDecodeError:
+            save_md(mm_result, mindmap_md_path)
+            print("[WARN: Invalid JSON, saved as .md]")
 
     for level in levels_to_run:
         print(f"    [*] Level: {level.upper()}")
